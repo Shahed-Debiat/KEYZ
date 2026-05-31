@@ -19,6 +19,8 @@ export const App: React.FC = () => {
   const handleNodeStatusUpdate = useExecutionStore((s) => s.handleNodeStatusUpdate);
   const handleOutputChunk = useExecutionStore((s) => s.handleOutputChunk);
   const handleValidationError = useExecutionStore((s) => s.handleValidationError);
+  const selectedNodeId = useExecutionStore((s) => s.selectedNodeId);
+  const setSelectedNode = useExecutionStore((s) => s.setSelectedNode);
 
   const [wsManager, setWsManager] = useState<WebSocketManager | null>(null);
   const [workflowList, setWorkflowList] = useState<any[]>([]);
@@ -71,6 +73,14 @@ export const App: React.FC = () => {
     } catch (e) { console.error("Failed to create workflow:", e); }
   };
 
+  const deleteWorkflow = async (workflowId: string) => {
+    try {
+      await apiClient.deleteWorkflow(workflowId);
+      if (workflow?.id === workflowId) setWorkflow(null);
+      await loadWorkflows();
+    } catch (e) { console.error("Failed to delete workflow:", e); }
+  };
+
   const addNode = async () => {
     if (!workflow) return;
     try {
@@ -79,8 +89,8 @@ export const App: React.FC = () => {
         prompt_template: `Process: {{input.text}}`,
         input_variables: ["input.text"],
         output_schema: { type: "object", properties: { result: { type: "string" } } },
-        position_x: 200 + Math.random() * 200,
-        position_y: 200 + Math.random() * 100,
+        position_x: Math.round(200 + Math.random() * 200),
+        position_y: Math.round(200 + Math.random() * 100),
       });
       setWorkflow(await apiClient.getWorkflow(workflow.id));
     } catch (e) { console.error("Failed to add node:", e); }
@@ -131,6 +141,27 @@ export const App: React.FC = () => {
     wsManager?.disconnect(); setWsManager(null); resetExecution();
   };
 
+  const deleteNode = async (nodeId: string) => {
+    if (!workflow) return;
+    try {
+      await apiClient.deleteNode(workflow.id, nodeId);
+      setSelectedNode(null);
+      setWorkflow(await apiClient.getWorkflow(workflow.id));
+    } catch (e) { console.error("Failed to delete node:", e); }
+  };
+
+  // Delete/Backspace key deletes the selected node (when not typing in an input)
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key !== "Delete" && e.key !== "Backspace") return;
+      const tag = (e.target as HTMLElement).tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (selectedNodeId) deleteNode(selectedNodeId);
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [selectedNodeId, workflow]);
+
   const isConnected = wsManager?.isConnected() ?? false;
 
   return (
@@ -177,6 +208,17 @@ export const App: React.FC = () => {
                   >
                     <span className="workflow-item-icon">◈</span>
                     <span className="workflow-item-name">{w.name}</span>
+                    <button
+                      className="workflow-item-delete"
+                      title="Delete workflow"
+                      onClick={(e) => { e.stopPropagation(); deleteWorkflow(w.id); }}
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                        <path d="M9 6V4h6v2" />
+                      </svg>
+                    </button>
                   </div>
                 ))}
                 {workflowList.length === 0 && (
@@ -242,6 +284,7 @@ export const App: React.FC = () => {
           onAddEdge={addEdgeBetween}
           isExecuting={!!execution}
           onDragEnd={handleNodeDrag}
+          onDeleteNode={deleteNode}
         />
 
         {/* Empty state */}
@@ -255,7 +298,7 @@ export const App: React.FC = () => {
       </div>
 
       {/* Right inspector */}
-      <InspectorPanel onSave={saveNode} />
+      <InspectorPanel onSave={saveNode} onDelete={deleteNode} />
     </div>
   );
 };

@@ -214,13 +214,21 @@ async def update_node(
 async def delete_node(
     workflow_id: str, node_id: str, db: AsyncSession = Depends(get_db)
 ):
-    """Delete a node."""
+    """Delete a node and its connected edges."""
     stmt = select(Node).where((Node.id == node_id) & (Node.workflow_id == workflow_id))
     result = await db.execute(stmt)
     node = result.scalar_one_or_none()
 
     if not node:
         raise HTTPException(status_code=404, detail="Node not found")
+
+    # Delete all edges connected to this node first (avoids FK constraint errors)
+    edge_stmt = select(Edge).where(
+        (Edge.from_node_id == node_id) | (Edge.to_node_id == node_id)
+    )
+    edges_result = await db.execute(edge_stmt)
+    for edge in edges_result.scalars().all():
+        await db.delete(edge)
 
     await db.delete(node)
     await db.commit()

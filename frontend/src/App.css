@@ -146,7 +146,22 @@ html, body, #root {
 .workflow-item:hover { background: #252830; color: #e0e2e7; }
 .workflow-item.active { background: rgba(255,109,90,0.12); color: #ff6d5a; }
 .workflow-item-icon { font-size: 14px; flex-shrink: 0; }
-.workflow-item-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workflow-item-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+.workflow-item-delete {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  color: #5a5f72;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  line-height: 1;
+}
+.workflow-item:hover .workflow-item-delete { display: flex; }
+.workflow-item-delete:hover { background: rgba(239,68,68,0.15); color: #f87171; }
 
 .workflow-empty { padding: 12px 10px; font-size: 12px; color: #5a5f72; text-align: center; }
 

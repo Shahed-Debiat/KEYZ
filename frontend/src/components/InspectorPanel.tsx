@@ -8,7 +8,7 @@ import "./InspectorPanel.css";
 
 type Tab = "config" | "context" | "output";
 
-export const InspectorPanel: React.FC<{ onSave?: (nodeId: string, updates: any) => void }> = ({ onSave }) => {
+export const InspectorPanel: React.FC<{ onSave?: (nodeId: string, updates: any) => void; onDelete?: (nodeId: string) => void }> = ({ onSave, onDelete }) => {
   const selectedNodeId = useExecutionStore((s) => s.selectedNodeId);
   const setSelectedNode = useExecutionStore((s) => s.setSelectedNode);
   const execution = useExecutionStore((s) => s.execution);
@@ -53,7 +53,7 @@ export const InspectorPanel: React.FC<{ onSave?: (nodeId: string, updates: any) 
 
       {/* Content */}
       <div className="inspector-body">
-        {tab === "config" && <ConfigTab node={node} onSave={onSave} />}
+        {tab === "config" && <ConfigTab node={node} onSave={onSave} onDelete={onDelete} selectedNodeId={selectedNodeId} />}
         {tab === "context" && <ContextTab resolvedInput={nodeExec?.resolved_input} initialInput={execution?.input_payload} node={node} />}
         {tab === "output" && <OutputTab exec={nodeExec} />}
       </div>
@@ -62,7 +62,7 @@ export const InspectorPanel: React.FC<{ onSave?: (nodeId: string, updates: any) 
 };
 
 /* ── Config tab ─────────────────────────────────────────────────── */
-const ConfigTab: React.FC<{ node: any; onSave?: (id: string, u: any) => void }> = ({ node, onSave }) => {
+const ConfigTab: React.FC<{ node: any; onSave?: (id: string, u: any) => void; onDelete?: (id: string) => void; selectedNodeId?: string | null }> = ({ node, onSave, onDelete, selectedNodeId }) => {
   const [prompt, setPrompt] = useState(node.prompt_template ?? "");
   const [model, setModel] = useState(node.model ?? "gpt-4o");
   const [temp, setTemp] = useState(node.temperature ?? 70);
@@ -127,6 +127,21 @@ const ConfigTab: React.FC<{ node: any; onSave?: (id: string, u: any) => void }> 
       {dirty && (
         <button className="save-btn" onClick={save}>Save Changes</button>
       )}
+
+      <div className="inspector-danger-zone">
+        <button
+          className="delete-node-btn"
+          onClick={() => selectedNodeId && onDelete?.(selectedNodeId)}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6M14 11v6" />
+            <path d="M9 6V4h6v2" />
+          </svg>
+          Delete node
+        </button>
+      </div>
     </div>
   );
 };

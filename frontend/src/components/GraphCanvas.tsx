@@ -44,7 +44,9 @@ interface CanvasNodeProps {
   status: NodeStatus;
   isSelected: boolean;
   onSelect: (id: string) => void;
+  onDelete?: (id: string) => void;
   onDragEnd?: (id: string, x: number, y: number) => void;
+  onDragMove?: (id: string, x: number, y: number) => void;
   onPortMouseDown?: (e: React.MouseEvent, nodeId: string, port: "output") => void;
   onPortMouseUp?: (e: React.MouseEvent, nodeId: string, port: "input") => void;
 }
@@ -53,16 +55,18 @@ const NODE_W = 180;
 const NODE_H = 72;
 
 export const CanvasNode: React.FC<CanvasNodeProps> = ({
-  id, name, position, status, isSelected, onSelect, onDragEnd,
+  id, name, position, status, isSelected, onSelect, onDelete, onDragEnd, onDragMove,
   onPortMouseDown, onPortMouseUp,
 }) => {
   const dragRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const [localPos, setLocalPos] = useState(position);
+  const [hovered, setHovered] = useState(false);
 
   React.useEffect(() => { setLocalPos(position); }, [position.x, position.y]);
 
   const color = STATUS_COLOR[status];
   const isActive = status === "RUNNING" || status === "RETRYING";
+  const showActions = hovered || isSelected;
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).classList.contains("port")) return;
@@ -70,7 +74,10 @@ export const CanvasNode: React.FC<CanvasNodeProps> = ({
     dragRef.current = { sx: e.clientX, sy: e.clientY, ox: localPos.x, oy: localPos.y };
     const onMove = (ev: MouseEvent) => {
       if (!dragRef.current) return;
-      setLocalPos({ x: dragRef.current.ox + ev.clientX - dragRef.current.sx, y: dragRef.current.oy + ev.clientY - dragRef.current.sy });
+      const nx = dragRef.current.ox + ev.clientX - dragRef.current.sx;
+      const ny = dragRef.current.oy + ev.clientY - dragRef.current.sy;
+      setLocalPos({ x: nx, y: ny });
+      onDragMove?.(id, nx, ny);
     };
     const onUp = (ev: MouseEvent) => {
       if (!dragRef.current) return;
@@ -90,6 +97,8 @@ export const CanvasNode: React.FC<CanvasNodeProps> = ({
       className={`n8n-node ${isSelected ? "selected" : ""} ${isActive ? "active" : ""} status-${status.toLowerCase()}`}
       style={{ left: localPos.x, top: localPos.y, "--status-color": color } as React.CSSProperties}
       onMouseDown={handleMouseDown}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       onClick={(e) => { e.stopPropagation(); onSelect(id); }}
     >
       {/* Input port */}
@@ -121,6 +130,28 @@ export const CanvasNode: React.FC<CanvasNodeProps> = ({
 
       {/* Active pulse ring */}
       {isActive && <div className="node-pulse" style={{ borderColor: color }} />}
+
+      {/* Floating action bar — visible on hover / selection */}
+      <div
+        className={`node-actions ${showActions ? "visible" : ""}`}
+        onMouseDown={(e) => e.stopPropagation()}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+      >
+        <button
+          className="node-action-btn node-action-delete"
+          title="Delete node  (Del)"
+          onClick={(e) => { e.stopPropagation(); onDelete?.(id); }}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6M14 11v6" />
+            <path d="M9 6V4h6v2" />
+          </svg>
+          Delete
+        </button>
+      </div>
     </div>
   );
 };
@@ -152,11 +183,15 @@ export const GraphCanvas: React.FC<{
   onAddEdge?: (fromId: string, toId: string) => void;
   isExecuting?: boolean;
   onDragEnd?: (id: string, x: number, y: number) => void;
-}> = ({ onAddEdge, isExecuting, onDragEnd }) => {
+  onDeleteNode?: (id: string) => void;
+}> = ({ onAddEdge, isExecuting, onDragEnd, onDeleteNode }) => {
   const workflow = useWorkflowStore((s) => s.workflow);
   const execution = useExecutionStore((s) => s.execution);
   const selectedNodeId = useExecutionStore((s) => s.selectedNodeId);
   const setSelectedNode = useExecutionStore((s) => s.setSelectedNode);
+
+  /* Live positions during drag (overrides workflow positions for edge rendering) */
+  const [livePositions, setLivePositions] = useState<Record<string, { x: number; y: number }>>({});
 
   /* Pan state */
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -179,6 +214,12 @@ export const GraphCanvas: React.FC<{
     workflow?.nodes?.forEach((n) => { map[n.id] = n.position; });
     return map;
   }, [workflow?.nodes]);
+
+  /* Merged positions: live drag overrides stored position for edge rendering */
+  const effectivePositions = useMemo(
+    () => ({ ...nodePositions, ...livePositions }),
+    [nodePositions, livePositions]
+  );
 
   /* Canvas pan via middle-click or space+drag */
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
@@ -242,14 +283,14 @@ export const GraphCanvas: React.FC<{
   const edges = useMemo(() => {
     if (!workflow?.edges || !workflow?.nodes) return [];
     return workflow.edges.map((edge) => {
-      const from = nodePositions[edge.from_node_id];
-      const to = nodePositions[edge.to_node_id];
+      const from = effectivePositions[edge.from_node_id];
+      const to = effectivePositions[edge.to_node_id];
       if (!from || !to) return null;
       const fromStatus = getNodeStatus(edge.from_node_id);
       const animated = fromStatus === "RUNNING" || fromStatus === "SUCCESS";
       return <Edge key={edge.id} from={from} to={to} animated={animated} />;
     });
-  }, [workflow?.edges, nodePositions, getNodeStatus]);
+  }, [workflow?.edges, effectivePositions, getNodeStatus]);
 
   return (
     <div
@@ -283,8 +324,10 @@ export const GraphCanvas: React.FC<{
               position={node.position}
               status={getNodeStatus(node.id)}
               isSelected={selectedNodeId === node.id}
-              onSelect={setSelectedNode}
+              onSelect={(id) => setSelectedNode(selectedNodeId === id ? null : id)}
+              onDelete={onDeleteNode}
               onDragEnd={onDragEnd}
+              onDragMove={(id, x, y) => setLivePositions((prev) => ({ ...prev, [id]: { x, y } }))}
               onPortMouseDown={handlePortMouseDown}
               onPortMouseUp={handlePortMouseUp}
             />
