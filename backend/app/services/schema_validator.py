@@ -42,6 +42,18 @@ class SchemaValidator:
     """
 
     @staticmethod
+    def _strip_fences(raw: str) -> str:
+        """Strip markdown code fences (```json ... ```) from LLM output."""
+        s = raw.strip()
+        if s.startswith("```"):
+            # Remove the opening fence line (```json or ```)
+            s = s.split("\n", 1)[1] if "\n" in s else s[3:]
+            # Remove the closing fence
+            if s.rstrip().endswith("```"):
+                s = s.rstrip()[:-3]
+        return s.strip()
+
+    @staticmethod
     def validate(
         raw_output: str, schema: Optional[Dict[str, Any]]
     ) -> Tuple[Optional[Dict[str, Any]], List[ValidationErrorDetail]]:
@@ -57,25 +69,21 @@ class SchemaValidator:
             - parsed_object: Parsed JSON if valid, None if parsing fails
             - validation_errors: List of ValidationErrorDetail
         """
+        # Strip markdown fences before JSON parsing
+        cleaned = SchemaValidator._strip_fences(raw_output)
+
         if schema is None:
-            # No schema to validate against
+            # No schema — accept output as-is (plain text or JSON, doesn't matter)
             try:
-                obj = json.loads(raw_output)
+                obj = json.loads(cleaned)
                 return obj, []
-            except json.JSONDecodeError as e:
-                logger.warning(f"Failed to parse JSON output: {e}")
-                return None, [
-                    ValidationErrorDetail(
-                        path=[],
-                        message=f"Invalid JSON: {str(e)}",
-                        validator="json_parse",
-                        value=raw_output[:100],
-                    )
-                ]
+            except json.JSONDecodeError:
+                # Plain text output is perfectly valid when there's no schema
+                return {"text": raw_output}, []
 
         # Attempt to parse JSON
         try:
-            obj = json.loads(raw_output)
+            obj = json.loads(cleaned)
         except json.JSONDecodeError as e:
             logger.error(f"JSON parsing error: {e}")
             return None, [

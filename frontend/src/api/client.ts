@@ -50,6 +50,19 @@ class APIClient {
     await this.axiosInstance.delete(`/workflows/${workflowId}`);
   }
 
+  async generateWorkflow(description: string): Promise<Workflow> {
+    const response = await this.axiosInstance.post('/workflows/generate', { description });
+    return response.data;
+  }
+
+  async generateSchema(workflowId: string, promptTemplate: string) {
+    const response = await this.axiosInstance.post(
+      `/workflows/${workflowId}/nodes/generate-schema`,
+      { prompt_template: promptTemplate }
+    );
+    return response.data as { output_schema: any; input_variables: string[] };
+  }
+
   // Node endpoints
   async createNode(workflowId: string, nodeData: any) {
     const response = await this.axiosInstance.post(

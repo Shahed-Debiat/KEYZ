@@ -29,6 +29,7 @@ interface ExecutionStore {
   handleNodeStatusUpdate: (event: WebSocketEvent) => void;
   handleOutputChunk: (event: WebSocketEvent) => void;
   handleValidationError: (event: WebSocketEvent) => void;
+  handleRunComplete: (event: any) => void;
 
   // Node state mutations
   updateNodeStatus: (nodeId: string, status: NodeStatus) => void;
@@ -43,6 +44,7 @@ const createDefaultNodeState = (nodeId: string): NodeUIState => ({
   logs: [],
   output: undefined,
   errors: undefined,
+  validation_history: [],
 });
 
 export const useExecutionStore = create<ExecutionStore>((set) => ({
@@ -87,8 +89,11 @@ export const useExecutionStore = create<ExecutionStore>((set) => ({
                 createDefaultNodeState(nodeId)),
               status,
               output: event.output,
-              errors: event.errors,
-              resolved_input: event.resolved_input,
+              structured_output: event.output,
+              raw_output: event.raw_output,
+              // Only overwrite errors on failure; preserve history on success
+              errors: (event.errors && event.errors.length > 0) ? event.errors : (state.execution!.nodes[nodeId]?.errors ?? []),
+              resolved_input: event.resolved_input ?? state.execution!.nodes[nodeId]?.resolved_input,
             },
           },
         },
@@ -127,6 +132,7 @@ export const useExecutionStore = create<ExecutionStore>((set) => ({
       const existingNode =
         state.execution.nodes[nodeId] || createDefaultNodeState(nodeId);
 
+      const currentRetry = (existingNode.validation_history?.length ?? 0) + 1;
       return {
         execution: {
           ...state.execution,
@@ -136,8 +142,27 @@ export const useExecutionStore = create<ExecutionStore>((set) => ({
               ...existingNode,
               status: "RETRYING" as NodeStatus,
               errors: event.errors,
+              retry_count: currentRetry,
+              validation_history: [
+                ...(existingNode.validation_history ?? []),
+                { attempt: currentRetry, errors: event.errors ?? [], raw_output: existingNode.raw_output },
+              ],
             },
           },
+        },
+      };
+    });
+  },
+
+  handleRunComplete: (event) => {
+    set((state) => {
+      if (!state.execution) return state;
+      return {
+        execution: {
+          ...state.execution,
+          status: event.status,
+          final_output: event.output,
+          error_message: event.error,
         },
       };
     });

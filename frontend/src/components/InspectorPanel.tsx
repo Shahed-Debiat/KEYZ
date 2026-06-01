@@ -6,21 +6,27 @@ import { useWorkflowStore } from "../store/workflowStore";
 import { useExecutionStore } from "../store/executionStore";
 import "./InspectorPanel.css";
 
-type Tab = "config" | "context" | "output";
+type Tab = "input" | "output";
 
-export const InspectorPanel: React.FC<{ onSave?: (nodeId: string, updates: any) => void; onDelete?: (nodeId: string) => void }> = ({ onSave, onDelete }) => {
+export const InspectorPanel: React.FC<{
+  onSave?: (nodeId: string, updates: any) => void;
+  onDelete?: (nodeId: string) => void;
+  width?: number;
+  onResizeStart?: (e: React.MouseEvent) => void;
+}> = ({ onSave, onDelete, width, onResizeStart }) => {
   const selectedNodeId = useExecutionStore((s) => s.selectedNodeId);
   const setSelectedNode = useExecutionStore((s) => s.setSelectedNode);
   const execution = useExecutionStore((s) => s.execution);
   const workflow = useWorkflowStore((s) => s.workflow);
-  const [tab, setTab] = useState<Tab>("config");
+  const [tab, setTab] = useState<Tab>("input");
 
   const node = workflow?.nodes?.find((n) => n.id === selectedNodeId);
   const nodeExec = selectedNodeId ? execution?.nodes[selectedNodeId] : null;
 
   if (!selectedNodeId || !node) {
     return (
-      <div className="inspector closed">
+      <div className="inspector closed" style={width ? { width } : undefined}>
+        {onResizeStart && <div className="panel-resizer panel-resizer-left" onMouseDown={onResizeStart} />}
         <div className="inspector-empty">
           <div className="inspector-empty-icon">◈</div>
           <div>Select a node to inspect</div>
@@ -32,7 +38,8 @@ export const InspectorPanel: React.FC<{ onSave?: (nodeId: string, updates: any) 
   const status = nodeExec?.status ?? "IDLE";
 
   return (
-    <div className="inspector open">
+    <div className="inspector open" style={width ? { width } : undefined}>
+      {onResizeStart && <div className="panel-resizer panel-resizer-left" onMouseDown={onResizeStart} />}
       {/* Header */}
       <div className="inspector-header">
         <div className="inspector-title">
@@ -44,25 +51,48 @@ export const InspectorPanel: React.FC<{ onSave?: (nodeId: string, updates: any) 
 
       {/* Tabs */}
       <div className="inspector-tabs">
-        {(["config", "context", "output"] as Tab[]).map((t) => (
+        {(["input", "output"] as Tab[]).map((t) => (
           <button key={t} className={`itab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
-            {t === "config" ? "Config" : t === "context" ? "Context" : "Output"}
+            {t === "input" ? "Input" : "Output"}
           </button>
         ))}
       </div>
 
       {/* Content */}
       <div className="inspector-body">
-        {tab === "config" && <ConfigTab node={node} onSave={onSave} onDelete={onDelete} selectedNodeId={selectedNodeId} />}
-        {tab === "context" && <ContextTab resolvedInput={nodeExec?.resolved_input} initialInput={execution?.input_payload} node={node} />}
-        {tab === "output" && <OutputTab exec={nodeExec} />}
+        {tab === "input" && <ConfigTab key={node.id} node={node} onSave={onSave} onDelete={onDelete} selectedNodeId={selectedNodeId} />}
+        {tab === "output" && <OutputTab key={node.id} exec={nodeExec} />}
       </div>
     </div>
   );
 };
 
+const MODEL_OPTIONS = [
+  // — OpenAI —
+  { value: "gpt-4o",                           label: "GPT-4o (OpenAI)" },
+  { value: "gpt-4o-mini",                      label: "GPT-4o Mini (OpenAI) · cheap" },
+  { value: "gpt-4",                            label: "GPT-4 (OpenAI)" },
+  // — DeepSeek —
+  { value: "deepseek/deepseek-chat",           label: "DeepSeek V3 · cheap" },
+  { value: "deepseek/deepseek-r1-0528",        label: "DeepSeek R1 0528 · cheap" },
+  { value: "deepseek/deepseek-r1",             label: "DeepSeek R1" },
+  // — Meta Llama —
+  { value: "meta-llama/llama-3.3-70b-instruct",label: "Llama 3.3 70B" },
+  { value: "meta-llama/llama-3.1-8b-instruct", label: "Llama 3.1 8B · very cheap" },
+  // — Mistral —
+  { value: "mistralai/mistral-7b-instruct",    label: "Mistral 7B · very cheap" },
+  { value: "mistralai/mistral-small",          label: "Mistral Small" },
+  // — Google —
+  { value: "google/gemini-2.0-flash-001",      label: "Gemini 2.0 Flash · cheap" },
+  { value: "google/gemma-2-9b-it",             label: "Gemma 2 9B · free" },
+  // — Anthropic —
+  { value: "anthropic/claude-3.5-sonnet",      label: "Claude 3.5 Sonnet" },
+  { value: "anthropic/claude-3-haiku",         label: "Claude 3 Haiku · cheap" },
+];
+
 /* ── Config tab ─────────────────────────────────────────────────── */
 const ConfigTab: React.FC<{ node: any; onSave?: (id: string, u: any) => void; onDelete?: (id: string) => void; selectedNodeId?: string | null }> = ({ node, onSave, onDelete, selectedNodeId }) => {
+  const [name, setName] = useState(node.name ?? "");
   const [prompt, setPrompt] = useState(node.prompt_template ?? "");
   const [model, setModel] = useState(node.model ?? "gpt-4o");
   const [temp, setTemp] = useState(node.temperature ?? 70);
@@ -70,6 +100,7 @@ const ConfigTab: React.FC<{ node: any; onSave?: (id: string, u: any) => void; on
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
+    setName(node.name ?? "");
     setPrompt(node.prompt_template ?? "");
     setModel(node.model ?? "gpt-4o");
     setTemp(node.temperature ?? 70);
@@ -77,24 +108,64 @@ const ConfigTab: React.FC<{ node: any; onSave?: (id: string, u: any) => void; on
     setDirty(false);
   }, [node.id]);
 
-  const save = () => {
+  const save = React.useCallback(() => {
     onSave?.(node.id, {
-      name: node.name, prompt_template: prompt, model, temperature: temp,
-      max_retries: retries, retry_delay: node.retry_delay,
-      input_variables: node.input_variables, output_schema: node.output_schema,
-      position_x: node.position?.x ?? 0, position_y: node.position?.y ?? 0,
+      name,
+      prompt_template: prompt,
+      model,
+      temperature: temp,
+      max_retries: retries,
+      retry_delay: node.retry_delay,
+      input_variables: node.input_variables,
+      position_x: node.position?.x ?? 0,
+      position_y: node.position?.y ?? 0,
     });
     setDirty(false);
-  };
+  }, [name, prompt, model, temp, retries, node, onSave]);
+
+  React.useEffect(() => {
+    if (!dirty) return;
+    const timer = window.setTimeout(() => {
+      save();
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [dirty, save]);
 
   return (
     <div className="tab-content">
+      <Field label="Node Name">
+        <input
+          className="ifield"
+          value={name}
+          onChange={(e) => { setName(e.target.value); setDirty(true); }}
+          placeholder="Node name"
+        />
+      </Field>
+
       <Field label="Prompt Template">
         <textarea
           className="ifield itextarea"
           value={prompt}
           onChange={(e) => { setPrompt(e.target.value); setDirty(true); }}
         />
+        <label className="prompt-upload-btn" title="Load text from a file">
+          <input
+            type="file"
+            accept=".txt,.md,.csv,.json"
+            style={{ display: "none" }}
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const text = await file.text();
+              setPrompt(text);
+              setDirty(true);
+            }}
+          />
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+          </svg>
+          Attach file
+        </label>
       </Field>
 
       <Field label="Input Variables">
@@ -105,15 +176,21 @@ const ConfigTab: React.FC<{ node: any; onSave?: (id: string, u: any) => void; on
         </div>
       </Field>
 
-      <Field label="Output Schema">
-        {node.output_schema
-          ? <pre className="icode">{JSON.stringify(node.output_schema, null, 2)}</pre>
-          : <span className="empty-text">No schema defined</span>}
-      </Field>
 
       <div className="field-row">
         <Field label="Model">
-          <input className="ifield" value={model} onChange={(e) => { setModel(e.target.value); setDirty(true); }} />
+          <select
+            className="ifield iselect"
+            value={MODEL_OPTIONS.some(o => o.value === model) ? model : "__custom__"}
+            onChange={(e) => { if (e.target.value !== "__custom__") { setModel(e.target.value); setDirty(true); } }}
+          >
+            {MODEL_OPTIONS.map(o => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+            {!MODEL_OPTIONS.some(o => o.value === model) && (
+              <option value="__custom__">{model}</option>
+            )}
+          </select>
         </Field>
         <Field label="Temperature">
           <input className="ifield" type="number" min={0} max={100} value={temp} onChange={(e) => { setTemp(Number(e.target.value)); setDirty(true); }} />
@@ -123,10 +200,6 @@ const ConfigTab: React.FC<{ node: any; onSave?: (id: string, u: any) => void; on
       <Field label="Max Retries">
         <input className="ifield" type="number" min={0} max={10} value={retries} onChange={(e) => { setRetries(Number(e.target.value)); setDirty(true); }} />
       </Field>
-
-      {dirty && (
-        <button className="save-btn" onClick={save}>Save Changes</button>
-      )}
 
       <div className="inspector-danger-zone">
         <button
@@ -146,39 +219,109 @@ const ConfigTab: React.FC<{ node: any; onSave?: (id: string, u: any) => void; on
   );
 };
 
-/* ── Context tab ──────────────────────────────────────────────── */
-const ContextTab: React.FC<{ node: any; resolvedInput?: Record<string, any>; initialInput?: Record<string, any> }> = ({ node, resolvedInput, initialInput }) => (
-  <div className="tab-content">
-    <Field label="Resolved Input">
-      {resolvedInput
-        ? <pre className="icode">{JSON.stringify(resolvedInput, null, 2)}</pre>
-        : <span className="empty-text">Not yet resolved — run the workflow first</span>}
-    </Field>
-    <Field label="Workflow Input">
-      {initialInput
-        ? <pre className="icode">{JSON.stringify(initialInput, null, 2)}</pre>
-        : <span className="empty-text">No input provided</span>}
-    </Field>
-  </div>
-);
-
 /* ── Output tab ──────────────────────────────────────────────── */
 const OutputTab: React.FC<{ exec: any }> = ({ exec }) => {
-  const logRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  }, [exec?.logs]);
-
-  if (!exec) return (
+  if (!exec || exec.status === "IDLE") return (
     <div className="tab-content">
-      <span className="empty-text">No execution data yet</span>
+      <span className="empty-text">Run the workflow to see the output</span>
     </div>
   );
 
+  // Schema metadata keys — never render these as output text
+  const SCHEMA_KEYS = new Set(["$schema","type","properties","required","additionalProperties",
+    "minLength","maxLength","minimum","maximum","minItems","maxItems","items","enum","definitions",
+    "allOf","anyOf","oneOf","not","format","description","default","examples","title"]);
+
+  // Collect only meaningful string/number leaf values from the LLM output object,
+  // skipping any keys that look like JSON Schema metadata.
+  const collectAnswerLines = (val: any, depth = 0): string[] => {
+    if (val === null || val === undefined) return [];
+    if (typeof val === "string") return val.trim() ? [val.trim()] : [];
+    if (typeof val === "number" || typeof val === "boolean") return [String(val)];
+    if (Array.isArray(val)) return val.flatMap(v => collectAnswerLines(v, depth));
+    if (typeof val === "object") {
+      return Object.entries(val).flatMap(([k, v]) => {
+        if (SCHEMA_KEYS.has(k)) return [];
+        return collectAnswerLines(v, depth + 1);
+      });
+    }
+    return [];
+  };
+
+  let answer: string | null = null;
+
+  // 1. Try structured output (parsed JSON from schema-validated nodes)
+  if (exec.structured_output && typeof exec.structured_output === "object") {
+    const lines = collectAnswerLines(exec.structured_output);
+    answer = lines.join("\n\n") || null;
+  }
+
+  // 2. Fall back to raw_output — plain text for schema-less nodes (songs, essays, etc.)
+  if (!answer && exec.raw_output) {
+    const trimmed = exec.raw_output.trim();
+    // Show as-is if it's plain text; if it looks like JSON, try to extract values from it
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+      answer = trimmed;
+    } else {
+      try {
+        const parsed = JSON.parse(trimmed);
+        const lines = collectAnswerLines(parsed);
+        answer = lines.join("\n\n") || trimmed;
+      } catch {
+        answer = trimmed;
+      }
+    }
+  }
+
+  const isRunning = exec.status === "RUNNING" || exec.status === "RETRYING";
+
   return (
     <div className="tab-content">
-      {exec.errors?.length > 0 && (
-        <Field label="Validation Errors">
+
+      {/* ── Main answer ── */}
+      <Field label="Answer">
+        {isRunning ? (
+          <div className="output-running">
+            <span className="exec-spinner" style={{ width: 10, height: 10, borderWidth: 2 }} />
+            Running…
+          </div>
+        ) : answer ? (
+          <div className="output-answer">{answer}</div>
+        ) : (
+          <span className="empty-text">No answer yet</span>
+        )}
+      </Field>
+
+      {/* ── Retry history (collapsed by default) ── */}
+      {exec.validation_history?.length > 0 && (
+        <details className="retry-details">
+          <summary className="retry-summary">
+            ⚠ Self-healed ({exec.validation_history.length} retr{exec.validation_history.length > 1 ? "ies" : "y"})
+          </summary>
+          <div className="retry-history" style={{ marginTop: 8 }}>
+            {exec.validation_history.map((attempt: any, i: number) => (
+              <div key={i} className="retry-attempt">
+                <div className="retry-attempt-header">
+                  <span className="retry-badge">Attempt {attempt.attempt}</span>
+                  <span className="retry-fail-label">✗ Validation failed</span>
+                </div>
+                <div className="error-list">
+                  {attempt.errors.map((err: any, j: number) => (
+                    <div key={j} className="error-item">
+                      <span className="error-msg">{err.message ?? JSON.stringify(err)}</span>
+                      {err.path && <span className="error-path">@ {err.path}</span>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
+      {/* ── Final errors ── */}
+      {exec.status === "FAILED" && exec.errors?.length > 0 && (
+        <Field label="Error">
           <div className="error-list">
             {exec.errors.map((err: any, i: number) => (
               <div key={i} className="error-item">
@@ -190,25 +333,6 @@ const OutputTab: React.FC<{ exec: any }> = ({ exec }) => {
         </Field>
       )}
 
-      <Field label="Live Stream">
-        <div className="log-box" ref={logRef}>
-          {exec.logs?.length > 0
-            ? exec.logs.map((line: string, i: number) => <div key={i} className="log-line">{line}</div>)
-            : <span className="empty-text">No output yet</span>}
-        </div>
-      </Field>
-
-      {exec.raw_output && (
-        <Field label="Raw Output">
-          <pre className="icode">{exec.raw_output}</pre>
-        </Field>
-      )}
-
-      {exec.structured_output && (
-        <Field label="Structured Output">
-          <pre className="icode">{JSON.stringify(exec.structured_output, null, 2)}</pre>
-        </Field>
-      )}
     </div>
   );
 };

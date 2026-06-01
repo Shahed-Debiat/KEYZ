@@ -97,21 +97,29 @@ export interface WebSocketEvent {
   node_execution_id: string;
   status?: NodeStatus;
   output?: Record<string, any>;
+  raw_output?: string;
   resolved_input?: Record<string, any>;
   errors?: Array<any>;
   chunk?: string;
   retry_countdown?: number;
 }
 
+export interface RetryAttempt {
+  attempt: number;
+  errors: Array<any>;
+  raw_output?: string;
+}
+
 export interface NodeUIState {
   id: string;
   status: NodeStatus;
   output?: Record<string, any>;
+  structured_output?: Record<string, any>;
+  raw_output?: string;
   resolved_input?: Record<string, any>;
   errors?: Array<any>;
-  raw_output?: string;
   retry_count?: number;
-  validation_errors?: Array<any>;
+  validation_history: RetryAttempt[];
   logs: string[];
 }
 
@@ -121,4 +129,6 @@ export interface ExecutionState {
   status: "IDLE" | "RUNNING" | "SUCCESS" | "FAILED";
   nodes: Record<string, NodeUIState>;
   input_payload: Record<string, any>;
+  final_output?: Record<string, any>;
+  error_message?: string;
 }

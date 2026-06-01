@@ -157,18 +157,63 @@ export const CanvasNode: React.FC<CanvasNodeProps> = ({
 };
 
 /* ── Edge ───────────────────────────────────────────────────────── */
-const Edge: React.FC<{ from: { x: number; y: number }; to: { x: number; y: number }; animated?: boolean }> = ({ from, to, animated }) => {
+const Edge: React.FC<{
+  edgeId: string;
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+  animated?: boolean;
+  onDelete?: (edgeId: string) => void;
+}> = ({ edgeId, from, to, animated, onDelete }) => {
+  const [hovered, setHovered] = useState(false);
+  const leaveTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  const onEnter = () => { clearTimeout(leaveTimer.current); setHovered(true); };
+  const onLeave = () => { leaveTimer.current = setTimeout(() => setHovered(false), 80); };
+
   const x1 = from.x + NODE_W;
   const y1 = from.y + NODE_H / 2;
   const x2 = to.x;
   const y2 = to.y + NODE_H / 2;
   const cx = (x1 + x2) / 2;
   const d = `M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2}`;
+
+  // Midpoint of the bezier at t=0.5
+  const mx = (x1 + x2) / 2;
+  const my = (y1 + y2) / 2;
+
   return (
-    <path
-      d={d}
-      className={`n8n-edge ${animated ? "animated" : ""}`}
-    />
+    <g className="edge-group" style={{ pointerEvents: "all" }}>
+      {/* Fat transparent hit area for easy hovering */}
+      <path
+        d={d}
+        fill="none"
+        stroke="rgba(0,0,0,0)"
+        strokeWidth="20"
+        style={{ cursor: "pointer", pointerEvents: "stroke" }}
+        onMouseEnter={onEnter}
+        onMouseLeave={onLeave}
+      />
+      {/* Visible stroke */}
+      <path
+        d={d}
+        className={`n8n-edge ${animated ? "animated" : ""} ${hovered ? "hovered" : ""}`}
+        style={{ pointerEvents: "none" }}
+      />
+      {/* Delete button at midpoint */}
+      {hovered && (
+        <g
+          transform={`translate(${mx}, ${my})`}
+          style={{ cursor: "pointer", pointerEvents: "all" }}
+          onMouseEnter={onEnter}
+          onMouseLeave={onLeave}
+          onClick={(e) => { e.stopPropagation(); onDelete?.(edgeId); }}
+        >
+          <circle r="10" fill="#1a1d23" stroke="#ef4444" strokeWidth="1.5" />
+          <line x1="-3.5" y1="-3.5" x2="3.5" y2="3.5" stroke="#ef4444" strokeWidth="1.8" strokeLinecap="round" />
+          <line x1="3.5" y1="-3.5" x2="-3.5" y2="3.5" stroke="#ef4444" strokeWidth="1.8" strokeLinecap="round" />
+        </g>
+      )}
+    </g>
   );
 };
 
@@ -181,10 +226,12 @@ const GhostEdge: React.FC<{ from: { x: number; y: number }; to: { x: number; y: 
 /* ── Canvas ─────────────────────────────────────────────────────── */
 export const GraphCanvas: React.FC<{
   onAddEdge?: (fromId: string, toId: string) => void;
+  onDeleteEdge?: (edgeId: string) => void;
   isExecuting?: boolean;
   onDragEnd?: (id: string, x: number, y: number) => void;
   onDeleteNode?: (id: string) => void;
-}> = ({ onAddEdge, isExecuting, onDragEnd, onDeleteNode }) => {
+  lightMode?: boolean;
+}> = ({ onAddEdge, onDeleteEdge, isExecuting, onDragEnd, onDeleteNode, lightMode }) => {
   const workflow = useWorkflowStore((s) => s.workflow);
   const execution = useExecutionStore((s) => s.execution);
   const selectedNodeId = useExecutionStore((s) => s.selectedNodeId);
@@ -221,44 +268,72 @@ export const GraphCanvas: React.FC<{
     [nodePositions, livePositions]
   );
 
-  /* Canvas pan via middle-click or space+drag */
+  /* Always-current ref so port-drag callbacks never read stale positions */
+  const effectivePositionsRef = useRef(effectivePositions);
+  effectivePositionsRef.current = effectivePositions;
+
+  /* Canvas pan — left-click drag or middle-click drag */
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
-    if (e.button === 1 || e.altKey) {
-      e.preventDefault();
-      panRef.current = { sx: e.clientX, sy: e.clientY, ox: pan.x, oy: pan.y };
-      const onMove = (ev: MouseEvent) => {
-        if (!panRef.current) return;
-        setPan({ x: panRef.current.ox + ev.clientX - panRef.current.sx, y: panRef.current.oy + ev.clientY - panRef.current.sy });
-      };
-      const onUp = () => { panRef.current = null; window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
-    } else {
-      setSelectedNode(null);
-    }
+    if (e.button !== 0 && e.button !== 1) return;
+    if (e.button === 1) e.preventDefault();
+    const ox = pan.x, oy = pan.y;
+    const startX = e.clientX, startY = e.clientY;
+    let moved = false;
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) > 4) moved = true;
+      if (moved) setPan({ x: ox + dx, y: oy + dy });
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      if (!moved) setSelectedNode(null);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
   };
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
-    const delta = e.deltaY > 0 ? 0.9 : 1.1;
-    setZoom((z) => Math.min(2, Math.max(0.3, z * delta)));
+    const factor = e.deltaY > 0 ? 0.8 : 1.25;
+    const svgEl = e.currentTarget as HTMLDivElement;
+    const rect = svgEl.getBoundingClientRect();
+    // Mouse position in world space before zoom
+    const mx = (e.clientX - rect.left - pan.x) / zoom;
+    const my = (e.clientY - rect.top  - pan.y) / zoom;
+    const newZoom = Math.min(3, Math.max(0.02, zoom * factor));
+    // Adjust pan so the point under the cursor stays fixed
+    setPan({
+      x: e.clientX - rect.left - mx * newZoom,
+      y: e.clientY - rect.top  - my * newZoom,
+    });
+    setZoom(newZoom);
   };
 
   /* Port drag-to-connect */
   const handlePortMouseDown = useCallback((e: React.MouseEvent, nodeId: string) => {
     e.preventDefault();
-    const node = workflow?.nodes?.find((n) => n.id === nodeId);
-    if (!node) return;
-    const fromX = node.position.x + NODE_W + pan.x;
-    const fromY = node.position.y + NODE_H / 2 + pan.y;
-    setDrawing({ fromId: nodeId, fromX: node.position.x + NODE_W, fromY: node.position.y + NODE_H / 2, mouseX: e.clientX - pan.x, mouseY: e.clientY - pan.y });
+    // Use the ref so we always read the current visual position (livePositions),
+    // not the potentially-stale store position (node.position).
+    const pos = effectivePositionsRef.current[nodeId];
+    if (!pos) return;
 
     const svgEl = document.querySelector(".canvas-svg") as SVGSVGElement | null;
     const rect = svgEl?.getBoundingClientRect();
 
+    // Convert screen coords → world coords (accounting for pan & zoom)
+    const toWorld = (cx: number, cy: number) => ({
+      x: (cx - (rect?.left ?? 0) - pan.x) / zoom,
+      y: (cy - (rect?.top  ?? 0) - pan.y) / zoom,
+    });
+
+    const { x: mouseX, y: mouseY } = toWorld(e.clientX, e.clientY);
+    setDrawing({ fromId: nodeId, fromX: pos.x + NODE_W, fromY: pos.y + NODE_H / 2, mouseX, mouseY });
+
     const onMove = (ev: MouseEvent) => {
-      if (!rect) return;
-      setDrawing((d) => d ? { ...d, mouseX: ev.clientX - (rect?.left ?? 0), mouseY: ev.clientY - (rect?.top ?? 0) } : null);
+      const { x, y } = toWorld(ev.clientX, ev.clientY);
+      setDrawing((d) => d ? { ...d, mouseX: x, mouseY: y } : null);
     };
     const onUp = (ev: MouseEvent) => {
       window.removeEventListener("mousemove", onMove);
@@ -271,7 +346,7 @@ export const GraphCanvas: React.FC<{
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-  }, [workflow, pan, onAddEdge]);
+  }, [pan, zoom, onAddEdge]); // effectivePositions read via ref (always current)
 
   const handlePortMouseUp = useCallback((_e: React.MouseEvent, nodeId: string) => {
     if (drawingRef.current && drawingRef.current.fromId !== nodeId) {
@@ -288,13 +363,13 @@ export const GraphCanvas: React.FC<{
       if (!from || !to) return null;
       const fromStatus = getNodeStatus(edge.from_node_id);
       const animated = fromStatus === "RUNNING" || fromStatus === "SUCCESS";
-      return <Edge key={edge.id} from={from} to={to} animated={animated} />;
+      return <Edge key={edge.id} edgeId={edge.id} from={from} to={to} animated={animated} onDelete={onDeleteEdge} />;
     });
-  }, [workflow?.edges, effectivePositions, getNodeStatus]);
+  }, [workflow?.edges, effectivePositions, getNodeStatus, onDeleteEdge]);
 
   return (
     <div
-      className="n8n-canvas"
+      className={`n8n-canvas${lightMode ? " light" : ""}`}
       onMouseDown={handleCanvasMouseDown}
       onWheel={handleWheel}
     >

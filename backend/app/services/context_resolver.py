@@ -56,9 +56,19 @@ class ContextResolver:
                 missing_vars.append(var)
                 logger.warning(f"Variable not resolved: {var}")
             else:
-                # Replace {{var}} with the resolved value (as string)
                 placeholder = "{{" + var + "}}"
-                resolved = resolved.replace(placeholder, str(value))
+                # Unwrap {"text": "..."} wrapper — always inject plain text into prompts
+                if isinstance(value, dict) and set(value.keys()) <= {"text"}:
+                    serialized = str(value.get("text", ""))
+                elif isinstance(value, dict):
+                    # For richer dicts, join all string values as plain text
+                    parts = [str(v) for v in value.values() if isinstance(v, str)]
+                    serialized = "\n".join(parts) if parts else str(value)
+                elif isinstance(value, list):
+                    serialized = "\n".join(str(i) for i in value)
+                else:
+                    serialized = str(value)
+                resolved = resolved.replace(placeholder, serialized)
 
         return resolved, missing_vars
 
@@ -90,9 +100,17 @@ class ContextResolver:
             current = execution_history[key]
             for part in parts[1:]:
                 if isinstance(current, dict):
-                    current = current.get(part)
+                    # If asking for {{task_N.output}} and the value is {"text": "..."},
+                    # return the plain text directly instead of the dict
+                    val = current.get(part)
+                    if part == "output" and isinstance(val, dict) and list(val.keys()) == ["text"]:
+                        return val["text"]
+                    current = val
                 else:
                     return None
+            # If result is {"text": "..."}, unwrap to plain text
+            if isinstance(current, dict) and list(current.keys()) == ["text"]:
+                return current["text"]
             return current
 
         return None

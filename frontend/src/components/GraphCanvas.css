@@ -7,8 +7,31 @@
   background-image:
     radial-gradient(circle, #2a2d35 1px, transparent 1px);
   background-size: 24px 24px;
-  cursor: default;
+  cursor: grab;
   user-select: none;
+}
+
+.n8n-canvas:active {
+  cursor: grabbing;
+}
+
+/* Light mode */
+.n8n-canvas.light {
+  background-color: #f8f9fb;
+  background-image:
+    radial-gradient(circle, #c8cdd8 1px, transparent 1px);
+}
+
+.n8n-canvas.light .canvas-hint {
+  color: #9ca3af;
+}
+
+.n8n-canvas.light .n8n-edge {
+  stroke: #94a3b8;
+}
+
+.n8n-canvas.light .n8n-edge.hovered {
+  stroke: #ff6d5a;
 }
 
 /* SVG overlay for edges */
@@ -48,7 +71,16 @@
   stroke: #3a3d48;
   stroke-width: 2;
   stroke-linecap: round;
-  transition: stroke 0.3s;
+  transition: stroke 0.2s, stroke-width 0.15s;
+}
+
+.n8n-edge.hovered {
+  stroke: #ff6d5a;
+  stroke-width: 2.5;
+}
+
+.edge-group {
+  pointer-events: all;
 }
 
 .n8n-edge.animated {

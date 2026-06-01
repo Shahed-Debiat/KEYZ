@@ -10,6 +10,9 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from dotenv import load_dotenv
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
 # Add project root to Python path so workers package is importable
 _project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_project_root))

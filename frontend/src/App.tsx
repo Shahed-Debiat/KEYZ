@@ -19,6 +19,7 @@ export const App: React.FC = () => {
   const handleNodeStatusUpdate = useExecutionStore((s) => s.handleNodeStatusUpdate);
   const handleOutputChunk = useExecutionStore((s) => s.handleOutputChunk);
   const handleValidationError = useExecutionStore((s) => s.handleValidationError);
+  const handleRunComplete = useExecutionStore((s) => s.handleRunComplete);
   const selectedNodeId = useExecutionStore((s) => s.selectedNodeId);
   const setSelectedNode = useExecutionStore((s) => s.setSelectedNode);
 
@@ -26,9 +27,41 @@ export const App: React.FC = () => {
   const [workflowList, setWorkflowList] = useState<any[]>([]);
   const [creating, setCreating] = useState(false);
   const [newWfName, setNewWfName] = useState("");
+  const [generating, setGenerating] = useState(false);
+  const [generateDesc, setGenerateDesc] = useState("");
+  const [generateError, setGenerateError] = useState("");
+  const [generateLoading, setGenerateLoading] = useState(false);
   const [inputText, setInputText] = useState("AI is transforming the world of software development");
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [lightMode, setLightMode] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(220);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const [inspectorWidth, setInspectorWidth] = useState(360);
   const createInputRef = useRef<HTMLInputElement>(null);
+  const generateRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const startSidebarResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (ev: MouseEvent) => setSidebarWidth(Math.max(160, Math.min(520, startW + ev.clientX - startX)));
+    const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startInspectorResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = inspectorWidth;
+    const onMove = (ev: MouseEvent) => setInspectorWidth(Math.max(260, Math.min(640, startW - (ev.clientX - startX))));
+    const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => { loadWorkflows(); }, []);
 
@@ -37,14 +70,19 @@ export const App: React.FC = () => {
   }, [creating]);
 
   useEffect(() => {
+    if (generating && generateRef.current) generateRef.current.focus();
+  }, [generating]);
+
+  useEffect(() => {
     if (!execution) return;
     const manager = new WebSocketManager(execution.workflow_id);
     manager.connect().then(() => {
-      manager.subscribe((event) => {
+      manager.subscribe((event: any) => {
         switch (event.type) {
           case "node_status_update": handleNodeStatusUpdate(event); break;
           case "output_chunk": handleOutputChunk(event); break;
           case "validation_error": handleValidationError(event); break;
+          case "run_complete": handleRunComplete(event); break;
         }
       });
       setWsManager(manager);
@@ -58,7 +96,8 @@ export const App: React.FC = () => {
   };
 
   const loadWorkflow = async (workflowId: string) => {
-    if (!workflowId) { setWorkflow(null); return; }
+    if (!workflowId) { setWorkflow(null); setSelectedNode(null); return; }
+    setSelectedNode(null); // clear inspector before loading new workflow
     try { setWorkflow(await apiClient.getWorkflow(workflowId)); }
     catch (e) { console.error("Failed to load workflow:", e); }
   };
@@ -84,24 +123,50 @@ export const App: React.FC = () => {
   const addNode = async () => {
     if (!workflow) return;
     try {
-      await apiClient.createNode(workflow.id, {
+      const node = await apiClient.createNode(workflow.id, {
         name: "New Node",
-        prompt_template: `Process: {{input.text}}`,
-        input_variables: ["input.text"],
-        output_schema: { type: "object", properties: { result: { type: "string" } } },
+        prompt_template: "",
+        input_variables: [],
+        output_schema: null,
         position_x: Math.round(200 + Math.random() * 200),
         position_y: Math.round(200 + Math.random() * 100),
       });
-      setWorkflow(await apiClient.getWorkflow(workflow.id));
+      useWorkflowStore.getState().addNode(node);
+      setSelectedNode(node.id);
     } catch (e) { console.error("Failed to add node:", e); }
+  };
+
+  const aiGenerateWorkflow = async () => {
+    if (!generateDesc.trim()) return;
+    setGenerateLoading(true);
+    setGenerateError("");
+    try {
+      const wf = await apiClient.generateWorkflow(generateDesc.trim());
+      setGenerateDesc("");
+      setGenerating(false);
+      await loadWorkflows();
+      setWorkflow(wf);
+    } catch (e: any) {
+      const msg = e?.response?.data?.detail ?? e?.message ?? "Generation failed";
+      setGenerateError(msg);
+    } finally {
+      setGenerateLoading(false);
+    }
   };
 
   const addEdgeBetween = async (fromId: string, toId: string) => {
     if (!workflow) return;
     try {
-      await apiClient.createEdge(workflow.id, { from_node_id: fromId, to_node_id: toId });
-      setWorkflow(await apiClient.getWorkflow(workflow.id));
+      const edge = await apiClient.createEdge(workflow.id, { from_node_id: fromId, to_node_id: toId });
+      useWorkflowStore.getState().addEdge(edge);
     } catch (e) { console.error("Failed to add edge:", e); }
+  };
+
+  const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setInputText(text);
   };
 
   const startExecution = async () => {
@@ -116,7 +181,7 @@ export const App: React.FC = () => {
     if (!workflow) return;
     try {
       await apiClient.updateNode(workflow.id, nodeId, updates);
-      setWorkflow(await apiClient.getWorkflow(workflow.id));
+      useWorkflowStore.getState().updateNode(nodeId, updates);
     } catch (e) { console.error("Failed to save node:", e); }
   };
 
@@ -143,11 +208,37 @@ export const App: React.FC = () => {
 
   const deleteNode = async (nodeId: string) => {
     if (!workflow) return;
+    // Optimistic: remove from UI immediately, rollback if API fails
+    setSelectedNode(null);
+    useWorkflowStore.getState().removeNode(nodeId);
     try {
       await apiClient.deleteNode(workflow.id, nodeId);
-      setSelectedNode(null);
-      setWorkflow(await apiClient.getWorkflow(workflow.id));
-    } catch (e) { console.error("Failed to delete node:", e); }
+    } catch (e) {
+      console.error("Failed to delete node:", e);
+      setWorkflow(await apiClient.getWorkflow(workflow.id)); // rollback
+    }
+  };
+
+  const renameWorkflow = async (workflowId: string) => {
+    const name = renameValue.trim();
+    setRenamingId(null);
+    if (!name) return;
+    try {
+      await apiClient.updateWorkflow(workflowId, name);
+      await loadWorkflows();
+      if (workflow?.id === workflowId) setWorkflow({ ...workflow!, name });
+    } catch (e) { console.error("Failed to rename workflow:", e); }
+  };
+
+  const deleteEdge = async (edgeId: string) => {
+    if (!workflow) return;
+    useWorkflowStore.getState().removeEdge(edgeId);
+    try {
+      await apiClient.deleteEdge(workflow.id, edgeId);
+    } catch (e) {
+      console.error("Failed to delete edge:", e);
+      setWorkflow(await apiClient.getWorkflow(workflow.id)); // rollback
+    }
   };
 
   // Delete/Backspace key deletes the selected node (when not typing in an input)
@@ -167,7 +258,10 @@ export const App: React.FC = () => {
   return (
     <div className="app">
       {/* Left Sidebar */}
-      <aside className={`sidebar ${sidebarOpen ? "open" : "collapsed"}`}>
+      <aside
+        className={`sidebar ${sidebarOpen ? "open" : "collapsed"}`}
+        style={sidebarOpen ? { width: sidebarWidth } : undefined}
+      >
         <div className="sidebar-logo" onClick={() => setSidebarOpen(!sidebarOpen)}>
           <span className="logo-icon">⚙</span>
           {sidebarOpen && <span className="logo-text">KEYZ</span>}
@@ -193,10 +287,38 @@ export const App: React.FC = () => {
                     <button className="sidebar-btn" onClick={() => setCreating(false)}>Cancel</button>
                   </div>
                 </div>
+              ) : generating ? (
+                <div className="sidebar-create">
+                  <textarea
+                    ref={generateRef}
+                    className="sidebar-input sidebar-generate-textarea"
+                    placeholder={"Describe your workflow…\ne.g. \"Extract claims from a research article, identify conflicts, then write a final summary\""}
+                    value={generateDesc}
+                    onChange={(e) => setGenerateDesc(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Escape") { setGenerating(false); setGenerateError(""); } }}
+                    rows={4}
+                  />
+                  {generateError && <div className="sidebar-generate-error">{generateError}</div>}
+                  <div className="sidebar-create-actions">
+                    <button
+                      className="sidebar-btn primary"
+                      onClick={aiGenerateWorkflow}
+                      disabled={generateLoading || !generateDesc.trim()}
+                    >
+                      {generateLoading ? <><span className="exec-spinner" /> Generating…</> : "✦ Generate"}
+                    </button>
+                    <button className="sidebar-btn" onClick={() => { setGenerating(false); setGenerateError(""); }}>Cancel</button>
+                  </div>
+                </div>
               ) : (
-                <button className="sidebar-new-btn" onClick={() => setCreating(true)}>
-                  <span>+</span> New Workflow
-                </button>
+                <div className="sidebar-new-row">
+                  <button className="sidebar-new-btn" onClick={() => setCreating(true)}>
+                    <span>+</span> New Workflow
+                  </button>
+                  <button className="sidebar-ai-btn" title="Generate workflow with AI" onClick={() => setGenerating(true)}>
+                    ✦ AI
+                  </button>
+                </div>
               )}
 
               <div className="workflow-list">
@@ -204,10 +326,34 @@ export const App: React.FC = () => {
                   <div
                     key={w.id}
                     className={`workflow-item ${workflow?.id === w.id ? "active" : ""}`}
-                    onClick={() => loadWorkflow(w.id)}
+                    onClick={() => { if (renamingId !== w.id) loadWorkflow(w.id); }}
                   >
                     <span className="workflow-item-icon">◈</span>
-                    <span className="workflow-item-name">{w.name}</span>
+                    {renamingId === w.id ? (
+                      <input
+                        ref={renameInputRef}
+                        className="workflow-rename-input"
+                        value={renameValue}
+                        onChange={(e) => setRenameValue(e.target.value)}
+                        onBlur={() => renameWorkflow(w.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") { e.preventDefault(); renameWorkflow(w.id); }
+                          if (e.key === "Escape") { setRenamingId(null); }
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        autoFocus
+                      />
+                    ) : (
+                      <span
+                        className="workflow-item-name"
+                        title="Double-click to rename"
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setRenamingId(w.id);
+                          setRenameValue(w.name);
+                        }}
+                      >{w.name}</span>
+                    )}
                     <button
                       className="workflow-item-delete"
                       title="Delete workflow"
@@ -235,6 +381,8 @@ export const App: React.FC = () => {
             </div>
           </>
         )}
+        {/* Resize handle */}
+        {sidebarOpen && <div className="panel-resizer panel-resizer-right" onMouseDown={startSidebarResize} />}
       </aside>
 
       {/* Main canvas area */}
@@ -251,28 +399,36 @@ export const App: React.FC = () => {
               <button className="tool-btn" onClick={loadWorkflows} title="Refresh">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-4.51"/></svg>
               </button>
-            </div>
-            <div className="toolbar-center">
-              <input
-                className="exec-input"
-                placeholder="Input text for execution..."
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-              />
+              <button
+                className={`tool-btn ${lightMode ? "active" : ""}`}
+                onClick={() => setLightMode((l) => !l)}
+                title={lightMode ? "Switch to dark canvas" : "Switch to light canvas"}
+              >
+                {lightMode ? (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                ) : (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.22" y1="4.22" x2="7.05" y2="7.05"/><line x1="16.95" y1="16.95" x2="19.78" y2="19.78"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.22" y1="19.78" x2="7.05" y2="16.95"/><line x1="16.95" y1="7.05" x2="19.78" y2="4.22"/></svg>
+                )}
+              </button>
             </div>
             <div className="toolbar-right">
               {execution && (
                 <button className="tool-btn danger" onClick={resetAll}>Reset</button>
               )}
               <button
-                className={`exec-btn ${execution ? "running" : ""}`}
-                onClick={startExecution}
-                disabled={!workflow || !!execution}
+                className={`exec-btn ${execution?.status === "RUNNING" ? "running" : execution?.status === "SUCCESS" ? "success" : execution?.status === "FAILED" ? "failed" : ""}`}
+                onClick={execution?.status === "SUCCESS" || execution?.status === "FAILED" ? resetAll : startExecution}
+                disabled={!workflow || execution?.status === "RUNNING"}
+                title={execution?.status === "SUCCESS" || execution?.status === "FAILED" ? "Click to reset and run again" : ""}
               >
-                {execution ? (
+                {execution?.status === "RUNNING" ? (
                   <><span className="exec-spinner" /> Executing...</>
+                ) : execution?.status === "SUCCESS" ? (
+                  <>&#10003; Done — click to reset</>
+                ) : execution?.status === "FAILED" ? (
+                  <>&#10007; Failed — click to reset</>
                 ) : (
-                  <><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg> Execute</>
+                  <><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg> Execute</>
                 )}
               </button>
             </div>
@@ -282,9 +438,11 @@ export const App: React.FC = () => {
         {/* Canvas */}
         <GraphCanvas
           onAddEdge={addEdgeBetween}
+          onDeleteEdge={deleteEdge}
           isExecuting={!!execution}
           onDragEnd={handleNodeDrag}
           onDeleteNode={deleteNode}
+          lightMode={lightMode}
         />
 
         {/* Empty state */}
@@ -298,7 +456,7 @@ export const App: React.FC = () => {
       </div>
 
       {/* Right inspector */}
-      <InspectorPanel onSave={saveNode} onDelete={deleteNode} />
+      <InspectorPanel onSave={saveNode} onDelete={deleteNode} width={inspectorWidth} onResizeStart={startInspectorResize} />
     </div>
   );
 };

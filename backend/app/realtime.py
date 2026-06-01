@@ -80,7 +80,9 @@ class SocketManager:
         node_execution_id: str,
         status: str,
         output: Dict = None,
+        raw_output: str = None,
         errors: list = None,
+        resolved_input: Dict = None,
     ):
         """
         Broadcast a node status update event.
@@ -94,6 +96,8 @@ class SocketManager:
             "node_execution_id": node_execution_id,
             "status": status,  # IDLE, RUNNING, SUCCESS, FAILED, RETRYING
             "output": output,
+            "raw_output": raw_output,
+            "resolved_input": resolved_input,
             "errors": errors or [],
         }
         await self.broadcast_event(workflow_id, event)

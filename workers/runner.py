@@ -67,6 +67,8 @@ class WorkflowRunner:
         instance.node_executions: Dict[str, NodeExecution] = {}
         instance.completed_outputs: Dict[str, Dict[str, Any]] = {}
         instance.node_to_execution: Dict[str, str] = {}
+        instance._executing_nodes: Set[str] = set()
+        instance._node_lock: asyncio.Lock = asyncio.Lock()
         # Mutable run-level state
         instance.run_status = ExecutionStatus.IDLE.value
         instance.run_error = None
@@ -137,6 +139,7 @@ class WorkflowRunner:
                 await self._db_update_run(
                     ExecutionStatus.SUCCESS.value, completed=True, output=final_output
                 )
+                await self._broadcast_run_complete(ExecutionStatus.SUCCESS.value, output=final_output)
                 logger.info(f"✅ Workflow execution complete: {self.run_id}")
             else:
                 self.run_status = ExecutionStatus.FAILED.value
@@ -146,6 +149,7 @@ class WorkflowRunner:
                     completed=True,
                     error=self.run_error,
                 )
+                await self._broadcast_run_complete(ExecutionStatus.FAILED.value, error=self.run_error)
                 logger.error(f"❌ Workflow execution failed: {self.run_id}")
 
         except Exception as e:
@@ -155,6 +159,7 @@ class WorkflowRunner:
             await self._db_update_run(
                 ExecutionStatus.FAILED.value, completed=True, error=str(e)
             )
+            await self._broadcast_run_complete(ExecutionStatus.FAILED.value, error=str(e))
 
     def _topological_sort_layers(self) -> List[List[Dict[str, Any]]]:
         """
@@ -205,6 +210,15 @@ class WorkflowRunner:
             True if the node executed successfully, False otherwise.
         """
         node_id = node["id"]
+
+        # Guard against duplicate execution (e.g. multiple WS connections triggering re-runs)
+        async with self._node_lock:
+            if node_id in self._executing_nodes:
+                logger.warning(f"Node '{node['name']}' already executing — skipping duplicate")
+                return True
+            if node_id in self.completed_outputs:
+                return True
+            self._executing_nodes.add(node_id)
         node_name = node["name"]
         prompt_template = node["prompt_template"]
         max_retries = node.get("max_retries", 3)
@@ -240,6 +254,9 @@ class WorkflowRunner:
             execution_history,
         )
 
+        # Append a plain-text instruction so the model never returns JSON
+        final_prompt = final_prompt.strip() + "\n\nIMPORTANT: Write your answer as normal plain text only. Do not use JSON, do not use curly braces, do not use key-value pairs. Just write naturally."
+
         # Execute with retry loop
         for attempt in range(max_retries + 1):
             if attempt > 0:
@@ -248,8 +265,11 @@ class WorkflowRunner:
                     node_exec, ExecutionStatus.RETRYING.value
                 )
 
-            # Transition to RUNNING
-            await self._broadcast_node_status(node_exec, ExecutionStatus.RUNNING.value)
+            # Transition to RUNNING (send resolved_input so Context tab populates immediately)
+            await self._broadcast_node_status(
+                node_exec, ExecutionStatus.RUNNING.value,
+                resolved_input=resolved_input if attempt == 0 else None,
+            )
 
             # Call the LLM
             raw_output, log_chunks = await self._call_llm(
@@ -265,71 +285,27 @@ class WorkflowRunner:
             for chunk in log_chunks:
                 await self._broadcast_log_chunk(node_exec, chunk)
 
-            # Record raw output
+            # Accept the LLM response as-is — no JSON validation
             node_exec.raw_output = raw_output
+            node_exec.structured_output = {"text": raw_output}
+            node_exec.status = ExecutionStatus.SUCCESS.value
+            node_exec.completed_at = datetime.utcnow()
             await self._save_node_execution(node_exec)
 
-            # Schema validation
-            parsed_output, validation_errors = self._validate_output(
-                raw_output, output_schema
+            # Store output so downstream nodes can reference it via
+            # {{task_N.output.text}} or just {{task_N.output}}
+            self.completed_outputs[node_id] = {"text": raw_output}
+
+            await self._broadcast_node_status(
+                node_exec, ExecutionStatus.SUCCESS.value,
+                output={"text": raw_output},
+                raw_output=raw_output,
             )
+            logger.info(f"✅ Node '{node_name}' completed")
+            self._executing_nodes.discard(node_id)
+            return True
 
-            if not validation_errors:
-                # Success!
-                node_exec.structured_output = parsed_output
-                node_exec.status = ExecutionStatus.SUCCESS.value
-                node_exec.completed_at = datetime.utcnow()
-                await self._save_node_execution(node_exec)
-
-                self.completed_outputs[node_id] = parsed_output or {}
-
-                await self._broadcast_node_status(
-                    node_exec, ExecutionStatus.SUCCESS.value, output=parsed_output
-                )
-                logger.info(f"✅ Node '{node_name}' completed successfully")
-                return True
-
-            # Validation failed
-            node_exec.validation_errors = [e.to_dict() for e in validation_errors]
-            node_exec.retry_count = attempt
-            node_exec.last_retry_at = datetime.utcnow()
-            await self._save_node_execution(node_exec)
-
-            error_messages = [e.message for e in validation_errors]
-
-            if attempt < max_retries:
-                await self._broadcast_validation_error(
-                    node_exec, error_messages, retry_countdown=retry_delay
-                )
-
-                corrective_prompt = self.schema_validator.generate_corrective_prompt(
-                    original_prompt=final_prompt,
-                    raw_output=raw_output,
-                    validation_errors=validation_errors,
-                    schema=output_schema,
-                )
-
-                final_prompt = corrective_prompt
-                await self._broadcast_log_chunk(
-                    node_exec,
-                    f"\n[RETRY] Corrective prompt generated. Retrying in {retry_delay}s...\n",
-                )
-
-                await asyncio.sleep(retry_delay)
-            else:
-                node_exec.status = ExecutionStatus.FAILED.value
-                node_exec.error_logs = error_messages
-                node_exec.completed_at = datetime.utcnow()
-                await self._save_node_execution(node_exec)
-
-                await self._broadcast_node_status(
-                    node_exec, ExecutionStatus.FAILED.value, errors=error_messages
-                )
-                logger.error(
-                    f"❌ Node '{node_name}' failed after {attempt + 1} attempts"
-                )
-                return False
-
+        self._executing_nodes.discard(node_id)
         return False
 
     async def _get_or_create_node_execution(self, node_id: str) -> NodeExecution:
@@ -372,28 +348,26 @@ class WorkflowRunner:
         - by slugified name: {{summarize.output.key}}
         """
         history: Dict[str, Any] = {}
-        incoming_edges = [e for e in (self.edges or []) if e["to_node_id"] == node_id]
         # Build a position map: node_id -> 1-based index in self.nodes
         node_index = {n["id"]: i + 1 for i, n in enumerate(self.nodes)}
 
-        for edge in incoming_edges:
-            upstream_id = edge["from_node_id"]
-            if upstream_id not in self.completed_outputs:
-                continue
-            output = self.completed_outputs[upstream_id]
+        # Include ALL previously completed nodes (not just direct predecessors).
+        # This enables multi-hop references like {{task_1.output.x}} in a node
+        # that is only directly connected to task_2.
+        for completed_id, output in self.completed_outputs.items():
             entry = {"output": output}
 
             # Key 1: raw UUID
-            history[upstream_id] = entry
+            history[completed_id] = entry
 
             # Key 2: task_N positional key
-            idx = node_index.get(upstream_id)
+            idx = node_index.get(completed_id)
             if idx is not None:
                 history[f"task_{idx}"] = entry
 
             # Key 3: slugified node name
             upstream_node = next(
-                (n for n in self.nodes if n["id"] == upstream_id), None
+                (n for n in self.nodes if n["id"] == completed_id), None
             )
             if upstream_node:
                 slug = upstream_node["name"].lower().replace(" ", "_").replace("-", "_")
@@ -442,20 +416,27 @@ class WorkflowRunner:
             try:
                 from openai import AsyncOpenAI
 
-                client = AsyncOpenAI(api_key=api_key)
+                base_url = os.getenv("OPENAI_BASE_URL", "")
+                # Auto-detect OpenRouter keys
+                if not base_url and api_key.startswith("sk-or-"):
+                    base_url = "https://openrouter.ai/api/v1"
+                client_kwargs = {"api_key": api_key}
+                if base_url:
+                    client_kwargs["base_url"] = base_url
+                client = AsyncOpenAI(**client_kwargs)
                 temp = temperature / 100.0
+
+                system_msg = (
+                    "You are a helpful assistant. "
+                    "IMPORTANT: Respond in plain natural language only. "
+                    "Do NOT return JSON, do NOT use curly braces or key-value pairs. "
+                    "Just write your answer as normal text."
+                )
 
                 response = await client.chat.completions.create(
                     model=model,
                     messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "You are a workflow automation assistant. "
-                                "Respond with ONLY valid JSON matching the "
-                                "requested schema. No markdown, no extra text."
-                            ),
-                        },
+                        {"role": "system", "content": system_msg},
                         {"role": "user", "content": prompt},
                     ],
                     temperature=temp,
@@ -491,14 +472,7 @@ class WorkflowRunner:
 
         await asyncio.sleep(random.uniform(0.5, 2.0))
 
-        if not output_schema:
-            return json.dumps(
-                {
-                    "result": f"Simulated output for '{node_name}'",
-                    "input_processed": prompt_len,
-                }
-            )
-        return self._generate_schema_sample(output_schema)
+        return f"Simulated response for node '{node_name}'. Input was {prompt_len} characters."
 
     def _generate_schema_sample(self, schema: Dict[str, Any]) -> str:
         """Generate a sample JSON that matches a given JSON schema."""
@@ -512,7 +486,8 @@ class WorkflowRunner:
             return json.dumps(result)
         elif schema_type == "array":
             items_schema = schema.get("items", {})
-            return json.dumps([self._sample_value(items_schema) for _ in range(2)])
+            min_items = max(schema.get("minItems", 1), 1)
+            return json.dumps([self._sample_value(items_schema) for _ in range(min_items)])
         return json.dumps({"result": "ok"})
 
     def _sample_value(self, schema: Dict[str, Any]) -> Any:
@@ -523,15 +498,29 @@ class WorkflowRunner:
         if st == "string":
             if "enum" in schema:
                 return random.choice(schema["enum"])
+            min_len = schema.get("minLength", 0)
+            if min_len > 12:
+                # Generate a realistic-length placeholder that satisfies minLength
+                base = "This is a simulated summary placeholder that satisfies the minimum length requirement for this field. "
+                return (base * ((min_len // len(base)) + 1))[:max(min_len, len(base))]
             return "sample_value"
-        elif st in ("integer", "number"):
-            return random.randint(schema.get("minimum", 0), schema.get("maximum", 100))
+        elif st == "number":
+            min_val = float(schema.get("minimum", 0.0))
+            max_val = float(schema.get("maximum", 1.0))
+            return round(random.uniform(min_val, max_val), 2)
+        elif st == "integer":
+            return random.randint(int(schema.get("minimum", 0)), int(schema.get("maximum", 100)))
         elif st == "boolean":
             return random.choice([True, False])
         elif st == "array":
-            return []
+            items = schema.get("items", {})
+            min_items = max(schema.get("minItems", 1), 1)
+            return [self._sample_value(items) for _ in range(min_items)]
         elif st == "object":
-            return {}
+            result = {}
+            for prop_name, prop_schema in schema.get("properties", {}).items():
+                result[prop_name] = self._sample_value(prop_schema)
+            return result
         return "sample"
 
     def _validate_output(self, raw_output: str, output_schema: Optional[Dict]):
@@ -545,7 +534,9 @@ class WorkflowRunner:
         node_exec: NodeExecution,
         status: str,
         output: Optional[Dict] = None,
+        raw_output: Optional[str] = None,
         errors: Optional[List] = None,
+        resolved_input: Optional[Dict] = None,
     ):
         """Broadcast a node status change via WebSocket."""
         node_exec.status = status
@@ -557,7 +548,9 @@ class WorkflowRunner:
             node_execution_id=node_exec.id,
             status=status,
             output=output,
+            raw_output=raw_output,
             errors=errors,
+            resolved_input=resolved_input,
         )
 
     async def _broadcast_log_chunk(self, node_exec: NodeExecution, chunk: str):
@@ -585,6 +578,23 @@ class WorkflowRunner:
             errors=errors,
             retry_countdown=retry_countdown,
         )
+
+    async def _broadcast_run_complete(
+        self,
+        status: str,
+        output: Optional[Dict] = None,
+        error: Optional[str] = None,
+    ):
+        """Broadcast a run_complete event so the frontend can unlock the Execute button."""
+        event = {
+            "type": "run_complete",
+            "workflow_id": self.workflow_id,
+            "execution_run_id": self.run_id,
+            "status": status,
+            "output": output,
+            "error": error,
+        }
+        await self.socket_manager.broadcast_event(self.workflow_id, event)
 
     def _collect_final_output(self) -> Dict[str, Any]:
         """Collect outputs from terminal nodes."""
